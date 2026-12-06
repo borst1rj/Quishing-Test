@@ -1,6 +1,8 @@
 package com.example.quishingtest
 
 import android.os.Bundle
+import kotlinx.coroutines.launch
+import java.net.URI
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -26,6 +28,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.tooling.preview.Preview
 import com.example.quishingtest.ui.theme.QuishingTestTheme
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import androidx.compose.ui.platform.LocalContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -39,121 +44,218 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@Composable
-fun QuishingTestApp() {
+    @Composable
+    fun QuishingTestApp() {
 
-    var currentScreen by remember {
-        mutableStateOf("home")
-    }
-    var scanResult by remember {
-        mutableStateOf<RiskResult?>(null)
-    }
+        val scope = rememberCoroutineScope()
 
-    when (currentScreen) {
-
-        "home" -> {
-            HomeScreen(
-                onStartScanning = {
-                    currentScreen = "scanner"
-                }
-            )
+        var currentScreen by remember {
+            mutableStateOf("home")
         }
-
-        "scanner" -> {
-
-            ScannerScreen { qrContents ->
-
-                if (
-                    qrContents.startsWith("http://") ||
-                    qrContents.startsWith("https://")
-                ) {
-                    scanResult = UrlAnalyzer.analyze(qrContents)
-                } else {
-                    scanResult = RiskResult(
-                        url = qrContents,
-                        riskScore = 0,
-                        riskLevel = "NOT A URL",
-                        reasons = listOf("This QR code does not contain an HTTP or an HTTPS web address.")
-                    )
-                }
-                currentScreen = "result"
-            }
+        var scanResult by remember {
+            mutableStateOf<RiskResult?>(null)
         }
+        val coroutineScope = rememberCoroutineScope()
 
-        "result" -> {
-            scanResult?.let { result ->
-                ResultScreen(result = result,
-                    onScanAgain = {
-                        scanResult = null
+        var isResolving by remember {
+            mutableStateOf(false)
+        }
+        val context = LocalContext.current
+
+        when (currentScreen) {
+
+            "home" -> {
+                HomeScreen(
+                    onStartScanning = {
                         currentScreen = "scanner"
                     }
                 )
             }
+
+            "scanner" -> {
+                ScannerScreen { qrContents ->
+
+                    val urlToResolve = if (
+                        qrContents.startsWith("http://", ignoreCase = true) ||
+                        qrContents.startsWith("https://", ignoreCase = true)
+                    ) {
+                        qrContents
+                    } else {
+                        "https://$qrContents"
+                    }
+
+                    val isWebUrl = try {
+                        val uri = URI(urlToResolve)
+                        (uri.scheme.equals("http", ignoreCase = true) ||
+                                uri.scheme.equals("https", ignoreCase = true)) &&
+                                !uri.host.isNullOrBlank()
+                    } catch (e: Exception) {
+                        false
+                    }
+
+                    if (!isWebUrl) {
+                        scanResult = RiskResult(
+                            originalUrl = qrContents,
+                            finalUrl = qrContents,
+                            trustScore = null,
+                            riskLevel = "NOT A URL",
+                            reasons = listOf(
+                                "The QR code does not contain a valid web address."
+                            )
+                        )
+
+                        currentScreen = "result"
+
+                    } else {
+                        scope.launch {
+                            val resolved =
+                                UrlResolver.resolveUrl(urlToResolve)
+
+                            android.util.Log.d(
+                                "QuishingTest",
+                                "Original URL: ${resolved.originalUrl}"
+                            )
+
+                            android.util.Log.d(
+                                "QuishingTest",
+                                "Final URL: ${resolved.finalUrl}"
+                            )
+
+                            android.util.Log.d(
+                                "QuishingTest",
+                                "Resolution successful: ${resolved.success}"
+                            )
+
+                            android.util.Log.d(
+                                "QuishingTest",
+                                "Resolution error: ${resolved.errorMessage}"
+                            )
+
+                            val finalUrl = resolved.finalUrl
+
+                            scanResult = UrlAnalyzer.analyze(
+                                context = context,
+                                originalUrl = urlToResolve,
+                                finalUrl = finalUrl
+                            )
+
+                            currentScreen = "result"
+                        }
+                    }
+                }
+            }
+
+            "result" -> {
+                scanResult?.let { result ->
+                    ResultScreen(result = result,
+                        onScanAgain = {
+                            scanResult = null
+                            currentScreen = "scanner"
+                        }
+                    )
+                }
+            }
         }
     }
-}
 
-@Composable
-fun HomeScreen(
-    onStartScanning: () -> Unit
-) {
+    @Composable
+    fun ResolvingScreen() {
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(30.dp),
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(30.dp),
 
-        horizontalAlignment =
-            Alignment.CenterHorizontally,
+            horizontalAlignment =
+                Alignment.CenterHorizontally,
 
-        verticalArrangement =
-            Arrangement.Center
-    ) {
-
-        Text(
-            text = "QuishingTestApp",
-            style = typography.headlineLarge,
-            fontWeight = FontWeight.Bold
-        )
-
-        Spacer(
-            modifier = Modifier.height(15.dp)
-        )
-
-        Text(
-            text = "QR Code Phishing Protection",
-            style = typography.titleMedium
-        )
-
-        Spacer(
-            modifier = Modifier.height(40.dp)
-        )
-
-        Text(
-            text =
-                "Scan a QR code before opening it. QuishingTestApp will inspect URLs for common phishing warning signs."
-        )
-
-        Spacer(
-            modifier = Modifier.height(40.dp)
-        )
-
-        Button(
-            onClick = onStartScanning,
-            modifier = Modifier.fillMaxWidth()
+            verticalArrangement =
+                Arrangement.Center
         ) {
 
-            Text("Scan QR Code")
+            CircularProgressIndicator()
+
+            Spacer(
+                modifier = Modifier.height(25.dp)
+            )
+
+            Text(
+                text = "Checking QR destination...",
+                style = MaterialTheme.typography.titleLarge
+            )
+
+            Spacer(
+                modifier = Modifier.height(10.dp)
+            )
+
+            Text(
+                text =
+                    "Following redirects and analyzing the destination."
+            )
         }
-
-        Spacer(
-            modifier = Modifier.height(25.dp)
-        )
-
-        Text(
-            text =
-                "QuishingTestApp cannot guarantee that a website is safe. Always verify sensitive websites independently.",
-            style = typography.bodySmall
-        )
     }
-}
+
+    @Composable
+    fun HomeScreen(
+        onStartScanning: () -> Unit
+    ) {
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(30.dp),
+
+            horizontalAlignment =
+                Alignment.CenterHorizontally,
+
+            verticalArrangement =
+                Arrangement.Center
+        ) {
+
+            Text(
+                text = "QuishingTestApp",
+                style = typography.headlineLarge,
+                fontWeight = FontWeight.Bold
+            )
+
+            Spacer(
+                modifier = Modifier.height(15.dp)
+            )
+
+            Text(
+                text = "QR Code Phishing Protection",
+                style = typography.titleMedium
+            )
+
+            Spacer(
+                modifier = Modifier.height(40.dp)
+            )
+
+            Text(
+                text =
+                    "Scan a QR code before opening it. QuishingTestApp will inspect URLs for common phishing warning signs."
+            )
+
+            Spacer(
+                modifier = Modifier.height(40.dp)
+            )
+
+            Button(
+                onClick = onStartScanning,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+
+                Text("Scan QR Code")
+            }
+
+            Spacer(
+                modifier = Modifier.height(25.dp)
+            )
+
+            Text(
+                text =
+                    "QuishingTestApp cannot guarantee that a website is safe. Always verify sensitive websites independently.",
+                style = typography.bodySmall
+            )
+        }
+    }

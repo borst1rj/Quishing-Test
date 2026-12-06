@@ -1,42 +1,44 @@
+
 package com.example.quishingtest
 
+import android.content.Context
+import android.util.Log
 import java.net.URI
+import java.util.Locale
 
 data class RiskResult(
-    val url: String,
-    val riskScore: Int,
+    val originalUrl: String,
+    val finalUrl: String,
+    val trustScore: Int?,
     val riskLevel: String,
-    val reasons: List<String>
+    val reasons: List<String>,
+    val phishingProbability: Float? = null
 )
 
 object UrlAnalyzer {
 
-    fun analyze(url: String): RiskResult {
+    fun analyze(
+        context: Context,
+        originalUrl: String,
+        finalUrl: String
+    ): RiskResult {
 
-        var score = 0
         val reasons = mutableListOf<String>()
+        val url = finalUrl.trim()
+        val lowerUrl = url.lowercase(Locale.ROOT)
 
-        val lowerUrl = url.lowercase()
+        // ---------------------------------------------
+        // Basic URL warning checks
+        // ---------------------------------------------
 
-        // Check 1: HTTPS
-        if (lowerUrl.startsWith("http://")) {
-            score += 20
-            reasons.add("The website does not use HTTPS.")
+        if (!lowerUrl.startsWith("https://")) {
+            reasons.add("The destination does not use HTTPS.")
         }
 
-        // Check 2: Suspicious keywords
         val suspiciousWords = listOf(
-            "login",
-            "verify",
-            "verification",
-            "password",
-            "account",
-            "secure",
-            "bank",
-            "update",
-            "signin",
-            "confirm",
-            "wallet"
+            "login", "verify", "verification", "password",
+            "account", "secure", "bank", "update", "signin",
+            "confirm", "wallet"
         )
 
         val foundWords = suspiciousWords.filter {
@@ -44,72 +46,114 @@ object UrlAnalyzer {
         }
 
         if (foundWords.isNotEmpty()) {
-            score += 20
             reasons.add(
                 "The URL contains potentially sensitive words: " +
                         foundWords.joinToString(", ")
             )
         }
 
-        // Check 3: Very long URL
         if (url.length > 100) {
-            score += 15
             reasons.add("The URL is unusually long.")
         }
 
-        // Check 4: Too many subdomains
         try {
-
             val uri = URI(url)
-            val host = uri.host ?: ""
-
+            val host = uri.host.orEmpty()
             val parts = host.split(".")
 
             if (parts.size > 4) {
-                score += 15
-                reasons.add("The website uses many subdomains.")
+                reasons.add("The website uses many hostname labels.")
             }
-
-        } catch (e: Exception) {
-            score += 20
+        } catch (_: Exception) {
             reasons.add("The URL could not be parsed normally.")
         }
 
-        // Check 5: IP address instead of normal domain
-        val ipRegex =
-            Regex("""https?://(\d{1,3}\.){3}\d{1,3}""")
-
-        if (ipRegex.containsMatchIn(lowerUrl)) {
-            score += 30
-            reasons.add("The website uses an IP address instead of a normal domain.")
-        }
-
-        // Check 6: @ symbol
         if (url.contains("@")) {
-            score += 20
-            reasons.add("The URL contains an @ symbol, which can disguise the destination.")
-        }
-
-        // Keep score between 0 and 100
-        score = score.coerceAtMost(100)
-
-        val level = when {
-            score >= 60 -> "HIGH"
-            score >= 30 -> "MEDIUM"
-            else -> "LOW"
-        }
-
-        if (reasons.isEmpty()) {
             reasons.add(
-                "No obvious warning signs were detected by the basic checks."
+                "The URL contains an @ symbol, which can disguise the destination."
             )
         }
 
-        return RiskResult(
-            url = url,
-            riskScore = score,
-            riskLevel = level,
-            reasons = reasons
-        )
+        if (originalUrl.trim() != url) {
+            reasons.add(
+                "The QR URL redirected to a different destination."
+            )
+        }
+
+        // ---------------------------------------------
+        // Machine-learning analysis
+        // ---------------------------------------------
+
+        return try {
+
+            Log.d("QuishingML", "Original URL: $originalUrl")
+            Log.d("QuishingML", "Final URL analyzed: $url")
+
+            // Create the model and predict using the final URL.
+            QuishingModel(context).use { model ->
+
+                val prediction = model.predict(url)
+
+                Log.d(
+                    "QuishingML",
+                    "Phishing probability: ${prediction.phishingProbability}"
+                )
+
+                Log.d(
+                    "QuishingML",
+                    "Trust score: ${prediction.trustScore}"
+                )
+
+                // Determine risk level from phishing probability.
+                val level = when {
+                    prediction.phishingProbability >= 0.70f -> "HIGH"
+                    prediction.phishingProbability >= 0.30f -> "MEDIUM"
+                    else -> "LOW"
+                }
+
+                if (reasons.isEmpty()) {
+                    reasons.add(
+                        "The basic checks found no obvious URL warning signs."
+                    )
+                }
+
+                reasons.add(
+                    "The model's estimated phishing probability is " +
+                            "${"%.1f".format(Locale.US,
+                                prediction.phishingProbability * 100f)}%."
+                )
+
+                RiskResult(
+                    originalUrl = originalUrl,
+                    finalUrl = url,
+                    trustScore = prediction.trustScore,
+                    riskLevel = level,
+                    reasons = reasons,
+                    phishingProbability = prediction.phishingProbability
+                )
+            }
+
+        } catch (e: Exception) {
+
+            Log.e(
+                "QuishingML",
+                "Machine-learning analysis failed.",
+                e
+            )
+
+            reasons.add(
+                "The ML analysis could not complete: " +
+                        (e.message ?: "unknown error")
+            )
+
+            RiskResult(
+                originalUrl = originalUrl,
+                finalUrl = url,
+                trustScore = null,
+                riskLevel = "UNKNOWN",
+                reasons = reasons,
+                phishingProbability = null
+            )
+        }
     }
 }

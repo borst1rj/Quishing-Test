@@ -60,4 +60,7 @@ dependencies {
 
     //Google ML Kit QR/barcode scanning for reading the QR codes themselves
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
+
+    //TensorFlow Lite
+    implementation("org.tensorflow:tensorflow-lite:2.16.1")
 }
